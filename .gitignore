@@ -7,3 +7,4 @@ __pycache__/
 .ruff_cache/
 graphify-out/
 *.db
+GEMINI.md
