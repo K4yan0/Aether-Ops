@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 from pydantic import ValidationError
 
 from agents.llm import LLMClient
@@ -139,7 +140,7 @@ class CustomOrchestrator(BaseOrchestrator):
                         ),
                     ),
                 )
-            except (TimeoutError, BudgetExhaustedError, ValidationError) as exc:
+            except (TimeoutError, BudgetExhaustedError, ValidationError, httpx.HTTPError) as exc:
                 return self._finish_degraded(
                     mission_input,
                     f"Specialist stage failed ({type(exc).__name__}): {exc}",
@@ -179,7 +180,7 @@ class CustomOrchestrator(BaseOrchestrator):
                     if attempt < self._max_retries:
                         self._telemetry.record_retry(orchestrator=orch)
                     continue
-                except (TimeoutError, BudgetExhaustedError) as exc:
+                except (TimeoutError, BudgetExhaustedError, httpx.HTTPError) as exc:
                     return self._finish_degraded(
                         mission_input,
                         f"Flight Director aborted ({type(exc).__name__}): {exc}",
@@ -205,7 +206,7 @@ class CustomOrchestrator(BaseOrchestrator):
                             timeout=self._agent_timeout_seconds,
                         ),
                     )
-                except (TimeoutError, BudgetExhaustedError) as exc:
+                except (TimeoutError, BudgetExhaustedError, httpx.HTTPError) as exc:
                     return self._finish_degraded(
                         mission_input,
                         f"Evaluator aborted ({type(exc).__name__}): {exc}",

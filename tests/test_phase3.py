@@ -218,8 +218,10 @@ async def test_orchestrators_emit_spans_metrics_and_correlated_json_logs(
         assert log_lines
         parsed_logs = [json.loads(line) for line in log_lines]
         expected_trace_id = format(root_span.get_span_context().trace_id, "032x")
-        assert any(
-            entry["mission_id"] == "mission-obs-25544" and entry["trace_id"] == expected_trace_id
+        assert all(
+            entry["mission_id"] == "mission-obs-25544"
+            and entry["trace_id"] == expected_trace_id
+            and bool(entry["span_id"])
             for entry in parsed_logs
         )
     finally:

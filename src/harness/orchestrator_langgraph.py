@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal, TypedDict, cast
 
+import httpx
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
@@ -118,7 +119,7 @@ class LangGraphOrchestrator(BaseOrchestrator):
                         ),
                     ),
                 )
-            except (TimeoutError, BudgetExhaustedError, ValidationError) as exc:
+            except (TimeoutError, BudgetExhaustedError, ValidationError, httpx.HTTPError) as exc:
                 return {
                     "degraded": True,
                     "degraded_reason": f"Specialist stage failed ({type(exc).__name__}): {exc}",
@@ -172,7 +173,7 @@ class LangGraphOrchestrator(BaseOrchestrator):
                     "evaluation": layer1_eval,
                     "feedback": "; ".join(layer1_eval.errors),
                 }
-            except (TimeoutError, BudgetExhaustedError) as exc:
+            except (TimeoutError, BudgetExhaustedError, httpx.HTTPError) as exc:
                 return {
                     "attempt": attempt,
                     "degraded": True,
@@ -209,7 +210,7 @@ class LangGraphOrchestrator(BaseOrchestrator):
                         timeout=timeout,
                     ),
                 )
-            except (TimeoutError, BudgetExhaustedError) as exc:
+            except (TimeoutError, BudgetExhaustedError, httpx.HTTPError) as exc:
                 return {
                     "degraded": True,
                     "degraded_reason": f"Evaluator aborted ({type(exc).__name__}): {exc}",
@@ -322,26 +323,26 @@ class LangGraphOrchestrator(BaseOrchestrator):
             )
             final_state: MissionGraphState = await self._graph.ainvoke(initial_state, config=config)
 
-        assessment = final_state["assessment"]
-        evaluation = final_state["evaluation"]
-        if assessment is None or evaluation is None:
-            raise RuntimeError("LangGraph execution finished without assessment or evaluation")
+            assessment = final_state["assessment"]
+            evaluation = final_state["evaluation"]
+            if assessment is None or evaluation is None:
+                raise RuntimeError("LangGraph execution finished without assessment or evaluation")
 
-        result = MissionResult(
-            mission_id=mission_input.mission_id,
-            execution_mode=mission_input.execution_mode,
-            assessment=assessment,
-            evaluation=evaluation,
-            solar_report=final_state["solar_report"],
-            orbital_report=final_state["orbital_report"],
-            retry_count=max(0, final_state["attempt"] - 1),
-            llm_call_count=budgeted.calls,
-            token_usage=budgeted.usage,
-            degraded=final_state["degraded"],
-        )
-        return finalize_mission_telemetry(
-            self._telemetry,
-            orchestrator=orch,
-            mission_input=mission_input,
-            result=result,
-        )
+            result = MissionResult(
+                mission_id=mission_input.mission_id,
+                execution_mode=mission_input.execution_mode,
+                assessment=assessment,
+                evaluation=evaluation,
+                solar_report=final_state["solar_report"],
+                orbital_report=final_state["orbital_report"],
+                retry_count=max(0, final_state["attempt"] - 1),
+                llm_call_count=budgeted.calls,
+                token_usage=budgeted.usage,
+                degraded=final_state["degraded"],
+            )
+            return finalize_mission_telemetry(
+                self._telemetry,
+                orchestrator=orch,
+                mission_input=mission_input,
+                result=result,
+            )

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 import httpx
@@ -33,7 +35,16 @@ class LLMClient(Protocol):
 class OpenAICompatibleLLMClient:
     """Async OpenAI-compatible chat completions client configured via env vars."""
 
-    def __init__(self, *, http_client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+        max_attempts: int = 3,
+        base_delay: float = 0.5,
+        sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
         base_url = os.environ.get("LLM_BASE_URL", "").strip()
         api_key = os.environ.get("LLM_API_KEY", "").strip()
         model = os.environ.get("LLM_MODEL", "").strip()
@@ -55,6 +66,9 @@ class OpenAICompatibleLLMClient:
         self._model = model
         self._http_client = http_client or httpx.AsyncClient(timeout=30.0)
         self._owns_client = http_client is None
+        self._max_attempts = max_attempts
+        self._base_delay = base_delay
+        self._sleep_fn = sleep_fn
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -78,13 +92,31 @@ class OpenAICompatibleLLMClient:
             payload["response_format"] = {"type": "json_object"}
 
         headers = {"Authorization": f"Bearer {self._api_key}"}
-        response = await self._http_client.post(
-            f"{self._base_url}/chat/completions",
-            json=payload,
-            headers=headers,
-        )
-        response.raise_for_status()
-        data = response.json()
+        url = f"{self._base_url}/chat/completions"
+
+        data: dict[str, Any] | None = None
+        for attempt in range(self._max_attempts):
+            try:
+                response = await self._http_client.post(url, json=payload, headers=headers)
+            except httpx.TransportError:
+                if attempt >= self._max_attempts - 1:
+                    raise
+                await self._sleep_fn(self._base_delay * (2**attempt))
+                continue
+
+            is_retryable_status = (
+                response.status_code == 429 or 500 <= response.status_code < 600
+            )
+            if is_retryable_status and attempt < self._max_attempts - 1:
+                await self._sleep_fn(self._base_delay * (2**attempt))
+                continue
+
+            response.raise_for_status()
+            data = response.json()
+            break
+
+        if data is None:
+            raise AssertionError("Unreachable LLM retry state")
 
         raw_text = str(data["choices"][0]["message"]["content"])
         text = strip_markdown_fences(raw_text) if json_mode else raw_text.strip()
