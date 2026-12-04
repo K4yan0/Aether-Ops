@@ -14,6 +14,7 @@ from harness.orchestrator_custom import CustomOrchestrator
 from harness.orchestrator_langgraph import LangGraphOrchestrator
 from ingestion.celestrak import DEFAULT_NORAD_ID, CelesTrakClient, OMMRecord
 from ingestion.donki import DonkiClient, DonkiEvents
+from telemetry import TelemetryRecorder, setup_telemetry
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -36,14 +37,34 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default="REAL_DATA",
         help="Telemetry source mode.",
     )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=45.0,
+        help="Per-agent timeout in seconds (default: 45.0).",
+    )
     return parser.parse_args(argv)
 
 
-def create_orchestrator(name: str, llm: LLMClient) -> BaseOrchestrator:
+def create_orchestrator(
+    name: str,
+    llm: LLMClient,
+    *,
+    telemetry: TelemetryRecorder | None = None,
+    agent_timeout_seconds: float = 45.0,
+) -> BaseOrchestrator:
     if name == "custom":
-        return CustomOrchestrator(llm)
+        return CustomOrchestrator(
+            llm,
+            agent_timeout_seconds=agent_timeout_seconds,
+            telemetry=telemetry,
+        )
     if name == "langgraph":
-        return LangGraphOrchestrator(llm)
+        return LangGraphOrchestrator(
+            llm,
+            agent_timeout_seconds=agent_timeout_seconds,
+            telemetry=telemetry,
+        )
     raise ValueError(f"Unsupported orchestrator: {name}")
 
 
@@ -108,6 +129,7 @@ async def run_cli_mission(
     args: argparse.Namespace,
     *,
     llm: LLMClient | None = None,
+    telemetry: TelemetryRecorder | None = None,
 ) -> MissionResult:
     if args.mode == "SIMULATION":
         omm, events = _load_simulation_inputs(args.catnr)
@@ -124,6 +146,13 @@ async def run_cli_mission(
         execution_mode=args.mode,
     )
 
+    owned_telemetry: TelemetryRecorder | None = None
+    if telemetry is None:
+        owned_telemetry = setup_telemetry()
+        active_telemetry = owned_telemetry
+    else:
+        active_telemetry = telemetry
+
     owned_client: OpenAICompatibleLLMClient | None = None
     if llm is None:
         owned_client = OpenAICompatibleLLMClient()
@@ -132,11 +161,18 @@ async def run_cli_mission(
         llm_client = llm
 
     try:
-        orchestrator = create_orchestrator(args.orchestrator, llm_client)
+        orchestrator = create_orchestrator(
+            args.orchestrator,
+            llm_client,
+            telemetry=active_telemetry,
+            agent_timeout_seconds=getattr(args, "timeout", 45.0),
+        )
         return await orchestrator.run_mission(mission_input)
     finally:
         if owned_client is not None:
             await owned_client.aclose()
+        if owned_telemetry is not None:
+            owned_telemetry.shutdown()
 
 
 def main(argv: Sequence[str] | None = None) -> None:
