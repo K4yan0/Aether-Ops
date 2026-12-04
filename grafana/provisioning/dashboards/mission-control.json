@@ -1,0 +1,53 @@
+{
+  "uid": "aether-mission-control",
+  "title": "Aether-Ops — Mission Control",
+  "tags": ["aether-ops", "mission-control"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Missions by Recommendation",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 0},
+      "targets": [
+        {
+          "expr": "sum by (recommendation) (mission_evaluation_score_count)",
+          "legendFormat": "{{recommendation}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "piechart",
+      "title": "Missions by Execution Mode",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 0},
+      "targets": [
+        {
+          "expr": "sum by (execution_mode) (mission_evaluation_score_count)",
+          "legendFormat": "{{execution_mode}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Mission Status Over Time",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 0},
+      "targets": [
+        {
+          "expr": "sum by (status, recommendation) (rate(mission_evaluation_score_count[5m]))",
+          "legendFormat": "{{status}} / {{recommendation}}",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

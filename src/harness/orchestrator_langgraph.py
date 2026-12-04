@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal, TypedDict, cast
 
+import httpx
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
@@ -22,8 +23,10 @@ from harness.base import (
     BudgetExhaustedError,
     build_degraded_assessment,
     build_degraded_evaluation,
+    finalize_mission_telemetry,
 )
 from harness.evaluator import evaluate_assessment
+from telemetry import TelemetryRecorder, mission_log_context, telemetry_logger
 
 
 class MissionGraphState(TypedDict):
@@ -51,14 +54,17 @@ def _get_budgeted_llm(config: RunnableConfig) -> BudgetedLLMClient:
 class LangGraphOrchestrator(BaseOrchestrator):
     """LangGraph StateGraph orchestrator wrapping the shared pure async agent functions."""
 
+    orchestrator_name = "langgraph"
+
     def __init__(
         self,
         llm: LLMClient,
         *,
-        agent_timeout_seconds: float = 15.0,
+        agent_timeout_seconds: float = 45.0,
         max_llm_calls: int = 10,
         max_retries: int = 3,
         semantic_threshold: float = 0.7,
+        telemetry: TelemetryRecorder | None = None,
     ) -> None:
         if max_retries < 1:
             raise ValueError("max_retries must be at least 1")
@@ -69,12 +75,15 @@ class LangGraphOrchestrator(BaseOrchestrator):
         self._max_llm_calls = max_llm_calls
         self._max_retries = max_retries
         self._semantic_threshold = semantic_threshold
+        self._telemetry = telemetry or TelemetryRecorder()
         self._graph = self._compile_graph()
 
     def _compile_graph(self) -> Any:
         timeout = self._agent_timeout_seconds
         max_retries = self._max_retries
         threshold = self._semantic_threshold
+        telemetry = self._telemetry
+        orch = self.orchestrator_name
 
         async def specialists_node(
             state: MissionGraphState, config: RunnableConfig
@@ -83,27 +92,37 @@ class LangGraphOrchestrator(BaseOrchestrator):
             mission_input = state["mission_input"]
             try:
                 solar_report, orbital_report = await asyncio.gather(
-                    asyncio.wait_for(
-                        run_solar_analyst(
-                            budgeted,
-                            mission_input.donki_events,
-                            mission_input.risk_evidence,
+                    telemetry.trace_agent_call(
+                        orchestrator=orch,
+                        agent="solar_analyst",
+                        mission_id=mission_input.mission_id,
+                        awaitable=asyncio.wait_for(
+                            run_solar_analyst(
+                                budgeted,
+                                mission_input.donki_events,
+                                mission_input.risk_evidence,
+                            ),
+                            timeout=timeout,
                         ),
-                        timeout=timeout,
                     ),
-                    asyncio.wait_for(
-                        run_orbital_analyst(
-                            budgeted,
-                            mission_input.orbital_state,
-                            mission_input.risk_evidence,
+                    telemetry.trace_agent_call(
+                        orchestrator=orch,
+                        agent="orbital_analyst",
+                        mission_id=mission_input.mission_id,
+                        awaitable=asyncio.wait_for(
+                            run_orbital_analyst(
+                                budgeted,
+                                mission_input.orbital_state,
+                                mission_input.risk_evidence,
+                            ),
+                            timeout=timeout,
                         ),
-                        timeout=timeout,
                     ),
                 )
-            except (TimeoutError, BudgetExhaustedError, ValidationError) as exc:
+            except (TimeoutError, BudgetExhaustedError, ValidationError, httpx.HTTPError) as exc:
                 return {
                     "degraded": True,
-                    "degraded_reason": f"Specialist stage failed: {exc}",
+                    "degraded_reason": f"Specialist stage failed ({type(exc).__name__}): {exc}",
                 }
             return {
                 "solar_report": solar_report,
@@ -114,6 +133,7 @@ class LangGraphOrchestrator(BaseOrchestrator):
             state: MissionGraphState, config: RunnableConfig
         ) -> dict[str, Any]:
             budgeted = _get_budgeted_llm(config)
+            mission_input = state["mission_input"]
             attempt = state["attempt"] + 1
             solar_report = state["solar_report"]
             orbital_report = state["orbital_report"]
@@ -124,15 +144,20 @@ class LangGraphOrchestrator(BaseOrchestrator):
                     "degraded_reason": "Missing specialist reports",
                 }
             try:
-                assessment = await asyncio.wait_for(
-                    run_flight_director(
-                        budgeted,
-                        state["mission_input"],
-                        solar_report,
-                        orbital_report,
-                        validation_feedback=state["feedback"],
+                assessment = await telemetry.trace_agent_call(
+                    orchestrator=orch,
+                    agent="flight_director",
+                    mission_id=mission_input.mission_id,
+                    awaitable=asyncio.wait_for(
+                        run_flight_director(
+                            budgeted,
+                            mission_input,
+                            solar_report,
+                            orbital_report,
+                            validation_feedback=state["feedback"],
+                        ),
+                        timeout=timeout,
                     ),
-                    timeout=timeout,
                 )
             except ValidationError as exc:
                 layer1_eval = EvaluationResult(
@@ -148,11 +173,11 @@ class LangGraphOrchestrator(BaseOrchestrator):
                     "evaluation": layer1_eval,
                     "feedback": "; ".join(layer1_eval.errors),
                 }
-            except (TimeoutError, BudgetExhaustedError) as exc:
+            except (TimeoutError, BudgetExhaustedError, httpx.HTTPError) as exc:
                 return {
                     "attempt": attempt,
                     "degraded": True,
-                    "degraded_reason": f"Flight Director aborted: {exc}",
+                    "degraded_reason": f"Flight Director aborted ({type(exc).__name__}): {exc}",
                 }
             return {
                 "attempt": attempt,
@@ -163,6 +188,7 @@ class LangGraphOrchestrator(BaseOrchestrator):
             state: MissionGraphState, config: RunnableConfig
         ) -> dict[str, Any]:
             budgeted = _get_budgeted_llm(config)
+            mission_input = state["mission_input"]
             assessment = state["assessment"]
             if assessment is None:
                 return {
@@ -170,19 +196,24 @@ class LangGraphOrchestrator(BaseOrchestrator):
                     "degraded_reason": "Missing assessment for evaluation",
                 }
             try:
-                evaluation = await asyncio.wait_for(
-                    evaluate_assessment(
-                        assessment,
-                        state["mission_input"].risk_evidence,
-                        budgeted,
-                        semantic_threshold=threshold,
+                evaluation = await telemetry.trace_agent_call(
+                    orchestrator=orch,
+                    agent="evaluator",
+                    mission_id=mission_input.mission_id,
+                    awaitable=asyncio.wait_for(
+                        evaluate_assessment(
+                            assessment,
+                            mission_input.risk_evidence,
+                            budgeted,
+                            semantic_threshold=threshold,
+                        ),
+                        timeout=timeout,
                     ),
-                    timeout=timeout,
                 )
-            except (TimeoutError, BudgetExhaustedError) as exc:
+            except (TimeoutError, BudgetExhaustedError, httpx.HTTPError) as exc:
                 return {
                     "degraded": True,
-                    "degraded_reason": f"Evaluator aborted: {exc}",
+                    "degraded_reason": f"Evaluator aborted ({type(exc).__name__}): {exc}",
                 }
             feedback = None if evaluation.passed else "; ".join(evaluation.errors)
             return {
@@ -192,6 +223,16 @@ class LangGraphOrchestrator(BaseOrchestrator):
 
         def degrade_node(state: MissionGraphState) -> dict[str, Any]:
             reason = state["degraded_reason"] or state["feedback"] or "Maximum retries exhausted"
+            telemetry_logger.warning(
+                "Mission degraded: %s",
+                reason,
+                extra={
+                    "mission_id": state["mission_input"].mission_id,
+                    "orchestrator": orch,
+                    "execution_mode": state["mission_input"].execution_mode,
+                    "status": "degraded",
+                },
+            )
             return {
                 "degraded": True,
                 "degraded_reason": reason,
@@ -210,7 +251,10 @@ class LangGraphOrchestrator(BaseOrchestrator):
             if state["degraded"]:
                 return "degrade"
             if state["assessment"] is None:
-                return "flight_director" if state["attempt"] < max_retries else "degrade"
+                if state["attempt"] < max_retries:
+                    telemetry.record_retry(orchestrator=orch)
+                    return "flight_director"
+                return "degrade"
             return "evaluator"
 
         def route_after_evaluator(
@@ -222,6 +266,7 @@ class LangGraphOrchestrator(BaseOrchestrator):
             if evaluation is not None and evaluation.passed:
                 return "__end__"
             if state["attempt"] < max_retries:
+                telemetry.record_retry(orchestrator=orch)
                 return "flight_director"
             return "degrade"
 
@@ -241,6 +286,7 @@ class LangGraphOrchestrator(BaseOrchestrator):
 
     async def run_mission(self, mission_input: MissionInput) -> MissionResult:
         budgeted = BudgetedLLMClient(self._llm, self._max_llm_calls)
+        orch = self.orchestrator_name
 
         initial_state: MissionGraphState = {
             "mission_input": mission_input,
@@ -254,22 +300,49 @@ class LangGraphOrchestrator(BaseOrchestrator):
             "degraded_reason": None,
         }
         config = cast(RunnableConfig, {"configurable": {"budgeted_llm": budgeted}})
-        final_state: MissionGraphState = await self._graph.ainvoke(initial_state, config=config)
 
-        assessment = final_state["assessment"]
-        evaluation = final_state["evaluation"]
-        if assessment is None or evaluation is None:
-            raise RuntimeError("LangGraph execution finished without assessment or evaluation")
+        with (
+            mission_log_context(mission_input.mission_id),
+            self._telemetry.tracer.start_as_current_span(
+                "mission.run",
+                attributes={
+                    "orchestrator": orch,
+                    "execution_mode": mission_input.execution_mode,
+                    "mission_id": mission_input.mission_id,
+                    "norad_cat_id": mission_input.orbital_state.norad_cat_id,
+                },
+            ),
+        ):
+            telemetry_logger.info(
+                "Mission started",
+                extra={
+                    "mission_id": mission_input.mission_id,
+                    "orchestrator": orch,
+                    "execution_mode": mission_input.execution_mode,
+                },
+            )
+            final_state: MissionGraphState = await self._graph.ainvoke(initial_state, config=config)
 
-        return MissionResult(
-            mission_id=mission_input.mission_id,
-            execution_mode=mission_input.execution_mode,
-            assessment=assessment,
-            evaluation=evaluation,
-            solar_report=final_state["solar_report"],
-            orbital_report=final_state["orbital_report"],
-            retry_count=max(0, final_state["attempt"] - 1),
-            llm_call_count=budgeted.calls,
-            token_usage=budgeted.usage,
-            degraded=final_state["degraded"],
-        )
+            assessment = final_state["assessment"]
+            evaluation = final_state["evaluation"]
+            if assessment is None or evaluation is None:
+                raise RuntimeError("LangGraph execution finished without assessment or evaluation")
+
+            result = MissionResult(
+                mission_id=mission_input.mission_id,
+                execution_mode=mission_input.execution_mode,
+                assessment=assessment,
+                evaluation=evaluation,
+                solar_report=final_state["solar_report"],
+                orbital_report=final_state["orbital_report"],
+                retry_count=max(0, final_state["attempt"] - 1),
+                llm_call_count=budgeted.calls,
+                token_usage=budgeted.usage,
+                degraded=final_state["degraded"],
+            )
+            return finalize_mission_telemetry(
+                self._telemetry,
+                orchestrator=orch,
+                mission_input=mission_input,
+                result=result,
+            )

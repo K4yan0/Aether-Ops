@@ -390,3 +390,60 @@ async def test_evaluator_insufficient_data_with_empty_evidence_passes_layer2_and
     assert evaluation.semantic_score == pytest.approx(0.95)
     assert evaluation.passed is True
     assert fake_llm.calls_by_role.get("Mission Safety Judge") == 1
+
+
+async def test_openai_compatible_llm_client_503_retry_recovery_and_outage_degrade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example.test/v1")
+    monkeypatch.setenv("LLM_API_KEY", "test-secret-key")
+    monkeypatch.setenv("LLM_MODEL", "gpt-test")
+
+    attempts = 0
+    delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    def recover_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            return httpx.Response(503, text="upstream overloaded")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"status": "ok"}'}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 4},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(recover_handler)) as async_http:
+        client = OpenAICompatibleLLMClient(
+            http_client=async_http,
+            max_attempts=3,
+            base_delay=0.5,
+            sleep_fn=fake_sleep,
+        )
+        resp = await client.complete("sys", "usr", json_mode=True)
+
+    assert attempts == 3
+    assert delays == [0.5, 1.0]
+    assert resp.text == '{"status": "ok"}'
+
+    # Persistent 503 outage degrades cleanly in CustomOrchestrator without crashing
+    def outage_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="upstream down")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(outage_handler)) as outage_http:
+        outage_client = OpenAICompatibleLLMClient(
+            http_client=outage_http,
+            max_attempts=3,
+            base_delay=0.1,
+            sleep_fn=fake_sleep,
+        )
+        result = await CustomOrchestrator(outage_client).run_mission(_make_mission_input())
+
+    assert result.degraded is True
+    assert result.assessment.recommendation == "INSUFFICIENT_DATA"
+    assert "HTTPStatusError" in result.assessment.rationale

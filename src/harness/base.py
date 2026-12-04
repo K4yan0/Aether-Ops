@@ -12,6 +12,7 @@ from agents.models import (
     MissionResult,
     TokenUsage,
 )
+from telemetry import TelemetryRecorder, estimate_cost_usd, telemetry_logger
 
 
 class BudgetExhaustedError(RuntimeError):
@@ -87,6 +88,45 @@ def build_degraded_result(
         token_usage=budgeted.usage,
         degraded=True,
     )
+
+
+def finalize_mission_telemetry(
+    telemetry: TelemetryRecorder,
+    *,
+    orchestrator: str,
+    mission_input: MissionInput,
+    result: MissionResult,
+) -> MissionResult:
+    """Record low-cardinality mission metrics and correlated structured completion log."""
+    status = "degraded" if result.degraded else "ok"
+    telemetry.record_tokens(
+        result.token_usage.input_tokens,
+        result.token_usage.output_tokens,
+        orchestrator=orchestrator,
+        execution_mode=mission_input.execution_mode,
+    )
+    telemetry.record_mission_outcome(
+        orchestrator=orchestrator,
+        execution_mode=mission_input.execution_mode,
+        status=status,
+        recommendation=result.assessment.recommendation,
+        evaluation_score=result.evaluation.semantic_score,
+        cost_usd=estimate_cost_usd(
+            result.token_usage.input_tokens,
+            result.token_usage.output_tokens,
+        ),
+    )
+    telemetry_logger.info(
+        "Mission completed",
+        extra={
+            "mission_id": mission_input.mission_id,
+            "orchestrator": orchestrator,
+            "execution_mode": mission_input.execution_mode,
+            "status": status,
+            "recommendation": result.assessment.recommendation,
+        },
+    )
+    return result
 
 
 class BaseOrchestrator(ABC):
