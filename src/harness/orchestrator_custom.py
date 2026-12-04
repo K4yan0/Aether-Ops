@@ -8,12 +8,16 @@ from agents.llm import LLMClient
 from agents.models import (
     AgentReport,
     EvaluationResult,
-    MissionAssessment,
     MissionInput,
     MissionResult,
 )
 from agents.nodes import run_flight_director, run_orbital_analyst, run_solar_analyst
-from harness.base import BaseOrchestrator, BudgetedLLMClient, BudgetExhaustedError
+from harness.base import (
+    BaseOrchestrator,
+    BudgetedLLMClient,
+    BudgetExhaustedError,
+    build_degraded_result,
+)
 from harness.evaluator import evaluate_assessment
 
 
@@ -50,31 +54,14 @@ class CustomOrchestrator(BaseOrchestrator):
         last_evaluation: EvaluationResult | None = None,
         retry_count: int = 0,
     ) -> MissionResult:
-        evaluation = last_evaluation or EvaluationResult(
-            layer1_schema_valid=False,
-            layer2_evidence_valid=False,
-            judge_skipped=True,
-            errors=[reason],
-            passed=False,
-        )
-        assessment = MissionAssessment(
-            risk_level=mission_input.risk_evidence.overall_risk_level,
-            evidence=list(mission_input.risk_evidence.active_event_ids),
-            confidence=0.0,
-            recommendation="INSUFFICIENT_DATA",
-            rationale=f"Degraded fallback to INSUFFICIENT_DATA: {reason}",
-        )
-        return MissionResult(
-            mission_id=mission_input.mission_id,
-            execution_mode=mission_input.execution_mode,
-            assessment=assessment,
-            evaluation=evaluation,
+        return build_degraded_result(
+            mission_input,
+            reason,
+            budgeted,
             solar_report=solar_report,
             orbital_report=orbital_report,
+            last_evaluation=last_evaluation,
             retry_count=retry_count,
-            llm_call_count=budgeted.calls,
-            token_usage=budgeted.usage,
-            degraded=True,
         )
 
     async def run_mission(self, mission_input: MissionInput) -> MissionResult:
