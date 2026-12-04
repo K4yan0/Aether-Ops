@@ -240,6 +240,7 @@ async def test_parity_timeout_and_budget_exhaustion_degrade(
 
     assert timeout_result.degraded is True
     assert timeout_result.assessment.recommendation == "INSUFFICIENT_DATA"
+    assert "TimeoutError" in timeout_result.assessment.rationale
     assert timeout_result.llm_call_count == 3
 
     budget_llm = _ParityFakeLLMClient()
