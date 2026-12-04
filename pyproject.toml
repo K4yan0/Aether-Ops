@@ -62,6 +62,9 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    'ignore:.*LoggingHandler.*:DeprecationWarning:opentelemetry\.sdk\._logs',
+]
 markers = [
     "live: marks tests that call live external APIs (deselect with '-m \"not live\"')",
 ]
