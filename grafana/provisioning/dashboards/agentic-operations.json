@@ -1,0 +1,53 @@
+{
+  "uid": "aether-agentic-ops",
+  "title": "Aether-Ops — Agentic Operations",
+  "tags": ["aether-ops", "agents", "orchestrator"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Agent Execution Duration (Mean) by Orchestrator",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {
+          "expr": "sum by (orchestrator, agent) (rate(agent_execution_duration_seconds_sum[5m])) / sum by (orchestrator, agent) (rate(agent_execution_duration_seconds_count[5m]))",
+          "legendFormat": "{{orchestrator}} / {{agent}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Agent Retries by Orchestrator",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {
+          "expr": "sum by (orchestrator) (rate(agent_retry_total[5m]))",
+          "legendFormat": "{{orchestrator}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "Token Usage by Orchestrator & Type",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 8},
+      "targets": [
+        {
+          "expr": "sum by (orchestrator, token_type) (agent_token_usage_total)",
+          "legendFormat": "{{orchestrator}} ({{token_type}})",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}
