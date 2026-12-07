@@ -305,7 +305,7 @@ async def test_cli_parse_args_and_simulation_dispatch() -> None:
         llm=_ParityFakeLLMClient(flight_responses=[sim_assessment]),
     )
 
-    assert result.mission_id == "mission-123456"
+    assert result.mission_id.startswith("mission-123456-")
     assert result.execution_mode == "SIMULATION"
     assert result.evaluation.passed is True
 
