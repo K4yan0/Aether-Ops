@@ -8,3 +8,4 @@ __pycache__/
 graphify-out/
 *.db
 GEMINI.md
+.aether_replays/
