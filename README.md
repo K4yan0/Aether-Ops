@@ -79,11 +79,11 @@ Both traces confirm concurrent execution (`agent.solar_analyst` + `agent.orbital
 
 | `CustomOrchestrator` (`9.25s`) | `LangGraphOrchestrator` (`11.69s`) |
 | :---: | :---: |
-| ![Custom Orchestrator Tempo Trace](doc/images/tempo-custom.png) | ![LangGraph Orchestrator Tempo Trace](doc/images/tempo-langgraph.png) |
+| ![Custom Orchestrator Tempo Trace](docs/images/tempo-custom.png) | ![LangGraph Orchestrator Tempo Trace](docs/images/tempo-langgraph.png) |
 
 ### Grafana Dashboard (`Agentic Operations`)
 
-![Grafana Agentic Operations Dashboard](doc/images/grafana-agentic-operations.png)
+![Grafana Agentic Operations Dashboard](docs/images/grafana-agentic-operations.png)
 
 ---
 
