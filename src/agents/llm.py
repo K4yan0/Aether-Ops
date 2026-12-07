@@ -39,12 +39,15 @@ class OpenAICompatibleLLMClient:
         self,
         *,
         http_client: httpx.AsyncClient | None = None,
+        timeout: float = 60.0,
         max_attempts: int = 3,
         base_delay: float = 0.5,
         sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
+        if timeout <= 0:
+            raise ValueError("timeout must be positive")
         base_url = os.environ.get("LLM_BASE_URL", "").strip()
         api_key = os.environ.get("LLM_API_KEY", "").strip()
         model = os.environ.get("LLM_MODEL", "").strip()
@@ -64,7 +67,7 @@ class OpenAICompatibleLLMClient:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._model = model
-        self._http_client = http_client or httpx.AsyncClient(timeout=30.0)
+        self._http_client = http_client or httpx.AsyncClient(timeout=timeout)
         self._owns_client = http_client is None
         self._max_attempts = max_attempts
         self._base_delay = base_delay
