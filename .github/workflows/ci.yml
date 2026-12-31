@@ -36,3 +36,6 @@ jobs:
 
       - name: Run unit tests
         run: uv run pytest -m "not live" -v
+
+      - name: Audit dependencies
+        run: uv run --with pip-audit pip-audit --skip-editable
